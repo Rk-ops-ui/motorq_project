@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: motorq-fleet-pulse
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_MODE
+        value: postgres_clickhouse
+      - key: DATABASE_URL
+        sync: false
+      - key: PG_SSL
+        value: "true"
+      - key: CH_URL
+        sync: false
+      - key: CH_USER
+        value: default
+      - key: CH_PASSWORD
+        sync: false
+      - key: CH_DATABASE
+        value: default

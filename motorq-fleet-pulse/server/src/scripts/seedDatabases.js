@@ -35,15 +35,24 @@ async function seedClickHouse() {
     password: config.clickhouse.password,
   });
 
+  const targetDb = config.clickhouse.database;
+
   try {
-    const schemaSql = fs.readFileSync(
+    let schemaSql = fs.readFileSync(
       path.join(rootDir, 'db/clickhouse/01_schema.sql'),
       'utf8'
     );
+
+    // Strip SQL line comments and target the configured database (e.g., 'default' or 'motorq_telemetry')
+    schemaSql = schemaSql
+      .replace(/--.*$/gm, '')
+      .replace(/motorq_telemetry/g, targetDb);
+
     const statements = schemaSql
       .split(';')
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .filter((s) => !(targetDb === 'default' && /^CREATE\s+DATABASE/i.test(s)));
 
     for (const stmt of statements) {
       await adminClient.command({ query: stmt });
@@ -53,7 +62,7 @@ async function seedClickHouse() {
       url: config.clickhouse.url,
       username: config.clickhouse.username,
       password: config.clickhouse.password,
-      database: config.clickhouse.database,
+      database: targetDb,
     });
 
     const countRes = await chClient.query({
@@ -84,9 +93,9 @@ async function seedClickHouse() {
         values: points,
         format: 'JSONEachRow',
       });
-      console.log(`[Seed] Inserted ${points.length} telemetry points into ClickHouse.`);
+      console.log(`[Seed] Inserted ${points.length} telemetry points into ClickHouse (${targetDb}).`);
     } else {
-      console.log(`[Seed] ClickHouse already has ${cnt} telemetry rows; skipping insert.`);
+      console.log(`[Seed] ClickHouse (${targetDb}) already has ${cnt} telemetry rows; skipping insert.`);
     }
 
     await chClient.close();
