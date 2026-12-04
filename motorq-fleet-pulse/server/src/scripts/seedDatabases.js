@@ -1,0 +1,106 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import pg from 'pg';
+import { createClient } from '@clickhouse/client';
+import { config } from '../config.js';
+import { generateSeedTelemetry } from '../db/seedData.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '../../..');
+
+async function seedPostgres() {
+  const pool = new pg.Pool(config.pg);
+  try {
+    const schemaSql = fs.readFileSync(
+      path.join(rootDir, 'db/postgres/01_schema.sql'),
+      'utf8'
+    );
+    const seedSql = fs.readFileSync(
+      path.join(rootDir, 'db/postgres/02_seed.sql'),
+      'utf8'
+    );
+    await pool.query(schemaSql);
+    await pool.query(seedSql);
+    console.log('[Seed] PostgreSQL schema & seed data applied.');
+  } finally {
+    await pool.end();
+  }
+}
+
+async function seedClickHouse() {
+  const adminClient = createClient({
+    url: config.clickhouse.url,
+    username: config.clickhouse.username,
+    password: config.clickhouse.password,
+  });
+
+  try {
+    const schemaSql = fs.readFileSync(
+      path.join(rootDir, 'db/clickhouse/01_schema.sql'),
+      'utf8'
+    );
+    const statements = schemaSql
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const stmt of statements) {
+      await adminClient.command({ query: stmt });
+    }
+
+    const chClient = createClient({
+      url: config.clickhouse.url,
+      username: config.clickhouse.username,
+      password: config.clickhouse.password,
+      database: config.clickhouse.database,
+    });
+
+    const countRes = await chClient.query({
+      query: 'SELECT count() AS cnt FROM vehicle_telemetry',
+      format: 'JSONEachRow',
+    });
+    const [{ cnt }] = await countRes.json();
+
+    if (Number(cnt) === 0) {
+      const points = generateSeedTelemetry().map((p) => ({
+        event_ts: new Date(p.eventTs).toISOString().replace('T', ' ').replace('Z', ''),
+        fleet_id: p.fleetId,
+        vehicle_id: p.vehicleId,
+        powertrain: p.powertrain,
+        speed_kmh: p.speedKmh,
+        battery_soc: p.batterySoc,
+        fuel_pct: p.fuelPct,
+        engine_temp_c: p.engineTempC,
+        odometer_km: p.odometerKm,
+        latitude: p.latitude,
+        longitude: p.longitude,
+        dtc_code: p.dtcCode,
+        harsh_braking: p.harshBraking,
+      }));
+
+      await chClient.insert({
+        table: 'vehicle_telemetry',
+        values: points,
+        format: 'JSONEachRow',
+      });
+      console.log(`[Seed] Inserted ${points.length} telemetry points into ClickHouse.`);
+    } else {
+      console.log(`[Seed] ClickHouse already has ${cnt} telemetry rows; skipping insert.`);
+    }
+
+    await chClient.close();
+  } finally {
+    await adminClient.close();
+  }
+}
+
+async function main() {
+  await seedPostgres();
+  await seedClickHouse();
+}
+
+main().catch((err) => {
+  console.error('[Seed] Failed:', err);
+  process.exit(1);
+});
